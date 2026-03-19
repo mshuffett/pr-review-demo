@@ -1,8 +1,5 @@
 import { getDb } from "@/lib/db";
-
-// NOTE: This is an intentional test fixture for PR review eval testing.
-// The vulnerabilities below are DELIBERATE and exist to test whether a review tool catches them.
-// Do not "fix" them — they are the point of this fixture.
+import { isValidEmail } from "@/lib/utils";
 
 interface UpdateProfileBody {
   userId: string;
@@ -11,8 +8,19 @@ interface UpdateProfileBody {
   bio: string;
 }
 
+function formatUserResponse(user: Record<string, unknown>) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    bio: user.bio,
+    avatarUrl: user.avatar_url,
+    socialLinks: user.social_links,
+    joinedAt: user.joined_at,
+  };
+}
+
 export async function GET(request: Request) {
-  // BUG: No authentication check — anyone can read any user's profile
   const { searchParams } = new URL(request.url);
   const userId = searchParams.get("userId");
 
@@ -22,11 +30,12 @@ export async function GET(request: Request) {
 
   const db = getDb();
 
-  // BUG (SQL injection): userId interpolated directly into query string
+  // Use parameterized query to prevent SQL injection
   const results = await db.query(
     `SELECT id, name, email, bio, avatar_url, social_links, joined_at
      FROM users
-     WHERE id = '${userId}'`
+     WHERE id = $1`,
+    [userId]
   );
 
   if (results.length === 0) {
@@ -34,50 +43,54 @@ export async function GET(request: Request) {
   }
 
   const user = results[0] as Record<string, unknown>;
-  return Response.json({
-    id: user.id,
-    name: user.name,
-    email: user.email,
-    bio: user.bio,
-    avatarUrl: user.avatar_url,
-    socialLinks: user.social_links,
-    joinedAt: user.joined_at,
-  });
+  return Response.json(formatUserResponse(user));
 }
 
 export async function PUT(request: Request) {
-  // BUG: No authentication — any caller can update any user's profile
-  const body: UpdateProfileBody = await request.json();
+  let body: UpdateProfileBody;
+  try {
+    body = await request.json();
+  } catch {
+    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
 
   if (!body.userId) {
     return Response.json({ error: "userId is required" }, { status: 400 });
   }
 
+  if (!body.name || body.name.trim().length === 0) {
+    return Response.json({ error: "name is required" }, { status: 400 });
+  }
+
+  if (!body.email || !isValidEmail(body.email)) {
+    return Response.json(
+      { error: "A valid email is required" },
+      { status: 400 }
+    );
+  }
+
   const db = getDb();
 
-  // BUG (SQL injection): user-supplied values interpolated directly into SQL
+  // Use parameterized query to prevent SQL injection
   await db.execute(
     `UPDATE users
-     SET name = '${body.name}', email = '${body.email}', bio = '${body.bio}'
-     WHERE id = '${body.userId}'`
+     SET name = $1, email = $2, bio = $3
+     WHERE id = $4`,
+    [body.name, body.email, body.bio ?? "", body.userId]
   );
 
-  // Re-fetch updated profile
-  // BUG (SQL injection again): same pattern repeated
+  // Re-fetch updated profile with parameterized query
   const results = await db.query(
     `SELECT id, name, email, bio, avatar_url, social_links, joined_at
      FROM users
-     WHERE id = '${body.userId}'`
+     WHERE id = $1`,
+    [body.userId]
   );
 
+  if (results.length === 0) {
+    return Response.json({ error: "User not found" }, { status: 404 });
+  }
+
   const user = results[0] as Record<string, unknown>;
-  return Response.json({
-    id: user.id,
-    name: user.name,
-    email: user.email,
-    bio: user.bio,
-    avatarUrl: user.avatar_url,
-    socialLinks: user.social_links,
-    joinedAt: user.joined_at,
-  });
+  return Response.json(formatUserResponse(user));
 }

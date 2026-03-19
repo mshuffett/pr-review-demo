@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { escapeHtml, isValidEmail } from "@/lib/utils";
 
 interface UserProfile {
   id: string;
@@ -20,53 +21,86 @@ interface UserProfileProps {
   userId: string;
 }
 
-// NOTE: This is an intentional test fixture for PR review eval testing.
-// The bugs below are DELIBERATE and exist to test whether a review tool catches them.
-// Do not "fix" them — they are the point of this fixture.
+const DEFAULT_AVATAR = "/default-avatar.png";
 
 export function UserProfile({ userId }: UserProfileProps) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [formData, setFormData] = useState({ name: "", email: "", bio: "" });
   const [error, setError] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
     async function fetchProfile() {
-      const res = await fetch(`/api/profile?userId=${userId}`);
-      const data = await res.json();
-      setProfile(data);
-      setFormData({ name: data.name, email: data.email, bio: data.bio });
+      try {
+        setIsLoading(true);
+        const res = await fetch(`/api/profile?userId=${encodeURIComponent(userId)}`);
+        if (!res.ok) {
+          setError("Failed to load profile");
+          return;
+        }
+        const data = await res.json();
+        setProfile(data);
+        setFormData({ name: data.name, email: data.email, bio: data.bio });
+      } catch {
+        setError("Failed to load profile");
+      } finally {
+        setIsLoading(false);
+      }
     }
     fetchProfile();
   }, [userId]);
 
   async function handleSave() {
     setError(null);
-    // BUG: No validation on formData before submitting — empty name/email/invalid email all accepted
-    const res = await fetch("/api/profile", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ userId, ...formData }),
-    });
-    if (!res.ok) {
-      setError("Failed to update profile");
+
+    // Validate form data before submitting
+    if (!formData.name.trim()) {
+      setError("Name is required");
       return;
     }
-    const updated = await res.json();
-    setProfile(updated);
-    setIsEditing(false);
+    if (!formData.email.trim() || !isValidEmail(formData.email)) {
+      setError("A valid email is required");
+      return;
+    }
+
+    try {
+      const res = await fetch("/api/profile", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ userId, ...formData }),
+      });
+      if (!res.ok) {
+        setError("Failed to update profile");
+        return;
+      }
+      const updated = await res.json();
+      setProfile(updated);
+      setIsEditing(false);
+    } catch {
+      setError("Failed to update profile");
+    }
+  }
+
+  if (isLoading) {
+    return <div className="animate-pulse p-6">Loading profile...</div>;
   }
 
   if (!profile) {
-    return <div className="animate-pulse p-6">Loading profile...</div>;
+    return (
+      <div className="mx-auto max-w-2xl p-6">
+        <div className="rounded bg-red-50 p-3 text-red-700">
+          {error || "Profile not found"}
+        </div>
+      </div>
+    );
   }
 
   return (
     <div className="mx-auto max-w-2xl p-6">
       <div className="flex items-start gap-4">
-        {/* BUG: avatarUrl is optional but used without fallback — broken img if undefined */}
         <img
-          src={profile.avatarUrl}
+          src={profile.avatarUrl || DEFAULT_AVATAR}
           alt={`${profile.name}'s avatar`}
           className="h-20 w-20 rounded-full"
         />
@@ -83,7 +117,7 @@ export function UserProfile({ userId }: UserProfileProps) {
                 placeholder="Name"
               />
               <input
-                type="text"
+                type="email"
                 value={formData.email}
                 onChange={(e) =>
                   setFormData((prev) => ({ ...prev, email: e.target.value }))
@@ -119,32 +153,38 @@ export function UserProfile({ userId }: UserProfileProps) {
             <>
               <h2 className="text-2xl font-bold">{profile.name}</h2>
               <p className="text-gray-600">{profile.email}</p>
-              {/* BUG (XSS): renders user-supplied bio as raw HTML without sanitization */}
-              <div
-                className="mt-3 prose"
-                dangerouslySetInnerHTML={{ __html: profile.bio }}
-              />
-              {/* BUG: socialLinks is optional but accessed without null check — crashes if undefined */}
-              <div className="mt-4 flex gap-3">
-                <a
-                  href={profile.socialLinks.twitter}
-                  className="text-blue-500 hover:underline"
-                >
-                  Twitter
-                </a>
-                <a
-                  href={profile.socialLinks.github}
-                  className="text-blue-500 hover:underline"
-                >
-                  GitHub
-                </a>
-                <a
-                  href={profile.socialLinks.website}
-                  className="text-blue-500 hover:underline"
-                >
-                  Website
-                </a>
-              </div>
+              {/* Render bio as escaped text to prevent XSS */}
+              <p className="mt-3 whitespace-pre-wrap">
+                {profile.bio ? escapeHtml(profile.bio) : ""}
+              </p>
+              {profile.socialLinks && (
+                <div className="mt-4 flex gap-3">
+                  {profile.socialLinks.twitter && (
+                    <a
+                      href={profile.socialLinks.twitter}
+                      className="text-blue-500 hover:underline"
+                    >
+                      Twitter
+                    </a>
+                  )}
+                  {profile.socialLinks.github && (
+                    <a
+                      href={profile.socialLinks.github}
+                      className="text-blue-500 hover:underline"
+                    >
+                      GitHub
+                    </a>
+                  )}
+                  {profile.socialLinks.website && (
+                    <a
+                      href={profile.socialLinks.website}
+                      className="text-blue-500 hover:underline"
+                    >
+                      Website
+                    </a>
+                  )}
+                </div>
+              )}
               <button
                 onClick={() => setIsEditing(true)}
                 className="mt-4 rounded border px-4 py-2 text-sm"
